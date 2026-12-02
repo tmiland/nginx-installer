@@ -69,10 +69,43 @@ INSTALL_DIR=${INSTALL_DIR:-/etc/nginx}
 # latest_kernel() {
 #   curl -s https://www.kernel.org/finger_banner | grep -m1 "$1" | sed -r 's/^.+: +([^ ]+)( .+)?$/\1/'
 # }
+# Map nginx releases to channels from GitHub's release-notes feed. Each entry
+# names its channel in the body ("mainline version ..." / "stable version
+# ..."), so nothing has to be inferred from the tag or scraped from the
+# download page. The feed is newest first, so the first hit per channel wins.
+github_release_index() {
+	local page url pairs base=https://github.com/nginx/nginx/releases.atom
+	for page in 1 2; do
+		if ((page == 1)); then url=$base; else url="${base}?page=${page}"; fi
+		pairs=$(curl -fsS --max-time 20 "$url" 2>/dev/null |
+			tr -d '\n' | sed 's#<entry>#\n#g' |
+			awk '
+			{
+				if ((i = index($0, "<title>release-")) == 0) next
+				rest = substr($0, i + 15)
+				if (!match(rest, /^[0-9]+\.[0-9]+\.[0-9]+/)) next
+				v = substr(rest, 1, RLENGTH)
+				m = index($0, "mainline version")
+				s = index($0, "stable version")
+				if (m && (!s || m < s)) print "Mainline " v
+				else if (s) print "Stable " v
+			}')
+		[[ -n $pairs ]] || return 1
+		printf '%s\n' "$pairs"
+		# Both channels normally appear on the first page; a run of mainline
+		# releases can push the stable one back, so ask for the next page.
+		if grep -qi '^mainline ' <<<"$pairs" && grep -qi '^stable ' <<<"$pairs"; then
+			return 0
+		fi
+	done
+}
+# Latest release for a channel, read from the release notes above.
 latest_nginx() {
-	curl -s https://nginx.org/en/download.html |
-	grep -oP '(?<='"$1"' version).*?(?=[0-9]+\.[0-9]+\.[0-9](-[0-9])?</a)' |
-	grep -oP '[0-9]+\.[0-9]+\.[0-9](-[0-9])?'
+	local channel=${1:-Stable} version
+	[[ -n ${NGINX_RELEASE_INDEX:-} ]] || NGINX_RELEASE_INDEX=$(github_release_index) || return 1
+	version=$(awk -v c="${channel,,}" 'tolower($1) == c { print $2; exit }' <<<"$NGINX_RELEASE_INDEX")
+	is_nginx_version "$version" || return 1
+	printf '%s\n' "$version"
 }
 # True when the argument looks like an nginx release version (X.Y.Z).
 is_nginx_version() {
