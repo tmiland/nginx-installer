@@ -61,15 +61,45 @@ assert_function() {
 }
 
 # ---------------------------------------------------------------------------
-# Fixtures: a stand-in for nginx.org's download page (single line, like the
-# real minified page) and a temporary install/build root.
+# Fixtures: a stand-in for nginx's GitHub release-notes feed (the version
+# source) and its download page, plus a temporary install/build root.
 # ---------------------------------------------------------------------------
 mkdir -p "$WORK/bin" "$WORK/etc/nginx"
 cat > "$WORK/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' '<div><h4>Stable version</h4><table><tr><td><a href="/download/nginx-1.30.7.tar.gz">nginx-1.30.7</a></td></tr></table></div><div><h4>Mainline version</h4><table><tr><td><a href="/download/nginx-1.31.9.tar.gz">nginx-1.31.9</a></td></tr></table></div>'
+url=
+for arg; do url=$arg; done
+[[ -n ${CURL_LOG:-} ]] && printf '%s\n' "$url" >>"$CURL_LOG"
+entry() { # channel version
+  printf '  <entry>\n    <id>tag:github.com,2008:Repository/37912398/release-%s</id>\n    <updated>2026-11-23T15:39:30Z</updated>\n    <title>release-%s</title>\n    <content type="html">&lt;p&gt;[nginx-%s](https://nginx.org/en/download.html) %s version has been [released](https://example.invalid/blog).&lt;/p&gt;</content>\n  </entry>\n' "$2" "$2" "$2" "$1"
+}
+case $url in
+  */nginx/nginx/releases.atom)
+    printf '<feed xmlns="http://www.w3.org/2005/Atom"><title>Release notes from nginx</title>\n'
+    entry mainline 1.31.10
+    if [[ ${STUB_SPLIT_PAGES:-0} == 1 ]]; then
+      entry mainline 1.31.9
+    else
+      entry stable 1.30.8
+      entry mainline 1.31.9
+      entry stable 1.30.7
+    fi
+    printf '</feed>\n'
+    ;;
+  */nginx/nginx/releases.atom?page=2)
+    # Only reached when the first page lacks a channel.
+    printf '<feed xmlns="http://www.w3.org/2005/Atom"><title>Release notes from nginx</title>\n'
+    entry stable 1.30.8
+    printf '</feed>\n'
+    ;;
+  *)
+    printf '%s\n' '<div><h4>Stable version</h4><table><tr><td><a href="/download/nginx-1.30.7.tar.gz">nginx-1.30.7</a></td></tr></table></div><div><h4>Mainline version</h4><table><tr><td><a href="/download/nginx-1.31.9.tar.gz">nginx-1.31.9</a></td></tr></table></div>'
+    ;;
+esac
 STUB
 chmod +x "$WORK/bin/curl"
+export CURL_LOG="$WORK/curl.log"
+: >"$CURL_LOG"
 
 # slib registers a terminal-cleanup trap; keep test output clean.
 cat > "$WORK/bin/tput" <<'STUB'
@@ -392,8 +422,25 @@ fi
 # ---------------------------------------------------------------------------
 # Version detection.
 # ---------------------------------------------------------------------------
-assert_eq "1.30.7" "$(latest_nginx Stable)" "latest_nginx parses the stable version"
-assert_eq "1.31.9" "$(latest_nginx Mainline)" "latest_nginx parses the mainline version"
+assert_eq "1.30.8" "$(latest_nginx Stable)" "latest_nginx reads the stable channel from the release notes"
+assert_eq "1.31.10" "$(latest_nginx Mainline)" "latest_nginx reads the mainline channel from the release notes"
+assert_eq "1.30.8" "$(latest_nginx stable)" "latest_nginx accepts a lower-case channel"
+assert_not_ok "latest_nginx rejects an unknown channel" latest_nginx Legacy
+assert_eq "1.30.8" "$(STUB_SPLIT_PAGES=1 latest_nginx Stable)" "latest_nginx reads the next feed page when a channel is missing"
+: >"$CURL_LOG"
+unset NGINX_RELEASE_INDEX
+latest_nginx Stable >/dev/null
+latest_nginx Mainline >/dev/null
+if grep -q 'download\.html' "$CURL_LOG"; then
+  fail "version detection does not scrape the download page"
+else
+  pass "version detection does not scrape the download page"
+fi
+if grep -q 'page=2' "$CURL_LOG"; then
+  fail "version detection uses one feed page when both channels are present"
+else
+  pass "version detection uses one feed page when both channels are present"
+fi
 
 # ---------------------------------------------------------------------------
 # Option parsing.
